@@ -1,14 +1,15 @@
 /*
- * Karaoke maker: take the singer out of a recording with Demucs (htdemucs v4,
+ * Isolate vocals or guitar in a recording with Demucs (htdemucs v4,
  * Meta AI, MIT licence), running in this browser. This file is the sound
  * maths around the model, written to match demucs exactly; the model itself
  * runs in separate-worker.js.
  *
  * The model hears 7.8 s at a time (SEG samples at 44.1 kHz), as a waveform
- * (mix) and as its spectrogram (mag), and answers four stems (drums, bass,
- * other, vocals) both ways: x (spectrograms) and xt (waveforms). Pieces
+ * (mix) and as its spectrogram (mag), and returns spectrograms (x) and
+ * waveforms (xt) for each predicted source. Pieces
  * overlap by a quarter and are cross-faded with demucs's triangle weights.
- * The karaoke version is drums + bass + other.
+ * The vocal model yields drums, bass, other and vocals. The guitar model adds
+ * guitar and piano. A backing mix sums all sources except the selected part.
  */
 import { makeFft } from './fft.js';
 
@@ -117,11 +118,14 @@ export function segmentWave(spec) {
 }
 
 /*
- * The model's answer for one segment as two stereo signals: the karaoke
- * version (tracks 0-2 summed) and the vocals (track 3). x: [4, 4, BINS,
- * FRAMES] (track, left re / left im / right re / right im), xt: [4, 2, SEG].
+ * Sum the predicted sources into the requested stereo signals.
+ * x is [sources, 4, BINS, FRAMES] (left re/im, right re/im).
+ * xt is [sources, 2, SEG].
  */
-export function segmentStems(x, xt) {
+const VOCAL_GROUPS = { karaoke: [0, 1, 2], vocals: [3] };
+const GUITAR_GROUPS = { noGuitar: [0, 1, 2, 3, 5], guitar: [4] };
+
+export function segmentStems(x, xt, groups = VOCAL_GROUPS) {
   const at =(t, k, b, f) => x[((t * 4 + k) * BINS + b) * FRAMES + f];
   const stem = (tracks) => {
     const wave = segmentWave((c, b, f) => {
@@ -138,7 +142,7 @@ export function segmentStems(x, xt) {
     }
     return wave;
   };
-  return { karaoke: stem([0, 1, 2]), vocals: stem([3]) };
+  return Object.fromEntries(Object.entries(groups).map(([name, tracks]) => [name, stem(tracks)]));
 }
 
 // demucs apply_model's cross-fade: a triangle, 1 at the edges, peak in the middle.
@@ -154,9 +158,9 @@ export const segmentCount = (length) => Math.max(1, Math.ceil(length / STRIDE));
 
 /*
  * Separate a whole song. run(mix, mag) runs the model on one segment and
- * resolves { x, xt }. Resolves { karaoke: [left, right], vocals: [left, right] }.
+ * resolves { x, xt }. Each output role holds [left, right] on the original timeline.
  */
-export async function separateSong(left, right, run, { onProgress = () => {}, cancelled = () => false } = {}) {
+export async function separateSong(left, right, run, { target = 'vocals', onProgress = () => {}, cancelled = () => false } = {}) {
   const n = left.length;
   // demucs normalises the whole song first (and undoes it at the end).
   let mean = 0;
@@ -165,7 +169,9 @@ export async function separateSong(left, right, run, { onProgress = () => {}, ca
   let v = 0;
   for (let i = 0; i < n; i += 1) v += ((left[i] + right[i]) / 2 - mean) ** 2;
   const std = Math.sqrt(v / Math.max(1, n - 1)) || 1;
-  const out = { karaoke: [new Float32Array(n), new Float32Array(n)], vocals: [new Float32Array(n), new Float32Array(n)] };
+  const groups = target === 'guitar' ? GUITAR_GROUPS : VOCAL_GROUPS;
+  const names = Object.keys(groups);
+  const out = Object.fromEntries(names.map(name => [name, [new Float32Array(n), new Float32Array(n)]]));
   const sum = new Float32Array(n);
   const w = segmentWeights();
   const total = segmentCount(n);
@@ -183,8 +189,8 @@ export async function separateSong(left, right, run, { onProgress = () => {}, ca
     mix.set(segL, 0);
     mix.set(segR, SEG);
     const { x, xt } = await run(mix, segmentSpec(segL, segR));
-    const stems = segmentStems(x, xt);
-    for (const name of ['karaoke', 'vocals']) {
+    const stems = segmentStems(x, xt, groups);
+    for (const name of names) {
       const [ol, or] = out[name];
       const { left: sl, right: sr } = stems[name];
       for (let i = 0; i < len; i += 1) {
@@ -196,8 +202,8 @@ export async function separateSong(left, right, run, { onProgress = () => {}, ca
     done += 1;
     onProgress(done, total);
   }
-  for (const [name, stems] of [['karaoke', 3], ['vocals', 1]]) {
-    for (const ch of out[name]) for (let i = 0; i < n; i += 1) ch[i] = (ch[i] / sum[i]) * std + mean * stems;
+  for (const name of names) {
+    for (const ch of out[name]) for (let i = 0; i < n; i += 1) ch[i] = (ch[i] / sum[i]) * std + mean * groups[name].length;
   }
   return out;
 }

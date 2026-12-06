@@ -13,12 +13,13 @@
  * file is only taken once its size has stopped changing (still copying).
  */
 export const AUDIO = /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|webm|mp4)$/i;
-const RESULT = /\((karaoke|vocals|instrumental)\)\.[^.]+$/i;
+const RESULT = /\((karaoke|vocals|instrumental|guitar|no guitar)\)\.[^.]+$/i;
 
 export const FORMATS = ['mp3', 'wav'];
 
-export function outputNames(name, ext = 'wav') {
+export function outputNames(name, ext = 'wav', target = 'vocals') {
   const base = name.replace(/\.[^.]+$/, '');
+  if (target === 'guitar') return { noGuitar: `${base} (No Guitar).${ext}`, guitar: `${base} (Guitar).${ext}` };
   return { karaoke: `${base} (Karaoke).${ext}`, vocals: `${base} (Vocals).${ext}` };
 }
 

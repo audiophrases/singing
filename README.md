@@ -219,6 +219,7 @@ the lyrics change, the items whose words are gone drop out and the rest keep wor
 - **Vocals only**: keep an isolated vocals file alongside the original and
   karaoke track. The player's *Singer* menu offers **Vocals only** for practice.
   A karaoke/vocals pair can also play together without the original recording.
+- **Guitar practice**. Open `karaoke-studio.bat`, choose **Isolate guitar** and select an audio file. The six-stem Demucs model runs locally and downloads about 115 MB on first use. Save **(Guitar)** to hear the estimated guitar part or **(No Guitar)** to play along in GuitarDrop. Both exports follow the original recording’s timeline. The folder watcher continues to make vocal karaoke mixes.
 - **Songs folder** (in Songs or Studio): choose a folder containing, for example,
   `Sia - Chandelier.m4a`, `Sia - Chandelier (Karaoke).mp3`,
   `Sia - Chandelier (Vocals).mp3` and `Sia - Chandelier.txt`.

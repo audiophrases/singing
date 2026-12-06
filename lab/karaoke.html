@@ -22,10 +22,14 @@
   <main class="lab">
     <section class="card">
       <h1 class="page-title">🧪 Karaoke maker (lab)</h1>
-      <p class="muted">Takes the singer out of a song with Demucs v4, on this computer's graphics card. Nothing is uploaded; the model (126–180 MB) downloads once and stays in this browser.</p>
+      <p class="muted">Isolate vocals or guitar and save a backing track. Demucs runs on this computer. The selected model downloads once and stays in this browser.</p>
       <p class="small" id="gpu">Checking the graphics card…</p>
       <div class="row">
         <input type="file" id="file" accept="audio/*">
+        <select id="target" aria-label="Part to isolate">
+          <option value="vocals">Isolate vocals</option>
+          <option value="guitar">Isolate guitar (115 MB model)</option>
+        </select>
         <select id="model" aria-label="Model">
           <option value="auto">Model: automatic</option>
           <option value="fp16">fp16 (126 MB, needs shader-f16)</option>
@@ -44,17 +48,17 @@
       <div class="lab-bar"><div id="bar"></div></div>
       <div class="lab-log" id="log"></div>
       <div class="lab-result" id="result">
-        <h3 class="section-title">🎤 Karaoke version</h3>
+        <h3 class="section-title" id="backingTitle">🎤 Karaoke version</h3>
         <audio id="karaoke" controls></audio>
         <a class="btn btn-sm" id="karaokeDl" download>⬇️ Download</a>
-        <h3 class="section-title">🗣️ Vocals only</h3>
+        <h3 class="section-title" id="isolatedTitle">🗣️ Vocals only</h3>
         <audio id="vocals" controls></audio>
         <a class="btn btn-sm" id="vocalsDl" download>⬇️ Download</a>
       </div>
     </section>
 
     <section class="card">
-      <h2 class="section-title">📁 Watch a folder</h2>
+      <h2 class="section-title">📁 Watch a folder for vocal removal</h2>
       <p class="muted small">Songs you put in the folder are made automatically, one after another, and saved next to them: <i>Sia - Chandelier.mp3</i> gets <i>Sia - Chandelier (Karaoke).mp3</i> and <i>Sia - Chandelier (Vocals).mp3</i> (or .wav, as chosen above). Songs that already have both are skipped. Keep this page open while it works; the folder is remembered for next time.</p>
       <div class="row">
         <button class="btn" id="pick" type="button">📁 Choose a folder…</button>
@@ -86,6 +90,14 @@
 
     // One song at a time: the button and the folder watcher share the graphics card.
     let busy = false;
+    if (new URLSearchParams(location.search).get('target') === 'guitar') $('target').value = 'guitar';
+    const refreshTarget = () => {
+      const guitar = $('target').value === 'guitar';
+      $('model').hidden = guitar;
+      $('go').textContent = guitar ? 'Make guitar and backing tracks' : '✨ Make the karaoke version';
+    };
+    $('target').addEventListener('change', refreshTarget);
+    refreshTarget();
     const refreshGo = () => { $('go').disabled = busy || !$('file').files[0]; };
     $('file').addEventListener('change', refreshGo);
     window.addEventListener('beforeunload', (e) => { if (busy) e.preventDefault(); });
@@ -96,7 +108,7 @@
     $('format').addEventListener('change', () => { try { localStorage.setItem('lab:format', $('format').value); } catch { /* storage blocked */ } });
     let urls = [];
 
-    async function run(file) {
+    async function run(file, target = 'vocals') {
       busy = true;
       refreshGo();
       $('result').classList.remove('on');
@@ -108,6 +120,7 @@
       log(`🎵 ${file.name}`);
       try {
         const res = await makeKaraoke(file, {
+          target,
           model: $('model').value,
           backend: $('backend').value,
           onStatus: (text) => log(`[${secs((performance.now() - t0) / 1000)}] ${text}`),
@@ -124,23 +137,27 @@
         log(`\n✅ Done with the ${i.model} model on ${i.backend}.`);
         log(`Model ready in ${secs(i.loadSecs)} · separation ${secs(i.runSecs)} for a ${secs(i.songSecs)} song (${(i.songSecs / i.runSecs).toFixed(1)}× real time) · total ${secs(i.totalSecs)}.`);
         const ext = $('format').value === 'wav' ? 'wav' : 'mp3';
-        let out = { karaoke: res.karaoke, vocals: res.vocals };
+        const names = outputNames(file.name, ext, target);
+        const [backing, isolated] = Object.keys(names);
+        let out = { [backing]: res[backing], [isolated]: res[isolated] };
         if (ext === 'mp3') {
           // Both stems at once, each in its own worker.
           log(`[${secs((performance.now() - t0) / 1000)}] Making the MP3s…`);
           const t1 = performance.now();
-          const pct = { karaoke: 0, vocals: 0 };
-          const bar = () => { $('bar').style.width = `${(pct.karaoke + pct.vocals) * 50}%`; };
+          const pct = { [backing]: 0, [isolated]: 0 };
+          const bar = () => { $('bar').style.width = `${(pct[backing] + pct[isolated]) * 50}%`; };
           const enc = (name) => mp3Blob(res.raw[name], { rate: SR, kbps: 192, onProgress: (d, t) => { pct[name] = d / t; bar(); } });
-          const [karaoke, vocals] = await Promise.all([enc('karaoke'), enc('vocals')]);
-          out = { karaoke, vocals };
+          const [mix, solo] = await Promise.all([enc(backing), enc(isolated)]);
+          out = { [backing]: mix, [isolated]: solo };
           const mb = (b) => (b.size / 1e6).toFixed(1);
-          log(`MP3s ready in ${secs((performance.now() - t1) / 1000)}: ${mb(karaoke)} MB + ${mb(vocals)} MB (WAV would be ${mb(res.karaoke)} MB each).`);
+          log(`MP3s ready in ${secs((performance.now() - t1) / 1000)}: ${mb(mix)} MB + ${mb(solo)} MB (WAV would be ${mb(res[backing])} MB each).`);
         }
-        const names = outputNames(file.name, ext);
+        $('backingTitle').textContent = target === 'guitar' ? 'Backing without guitar' : '🎤 Karaoke version';
+        $('isolatedTitle').textContent = target === 'guitar' ? 'Isolated guitar' : '🗣️ Vocals only';
         urls.forEach((u) => URL.revokeObjectURL(u));
         urls = [];
-        for (const [id, blob, name] of [['karaoke', out.karaoke, names.karaoke], ['vocals', out.vocals, names.vocals]]) {
+        for (const [id, role] of [['karaoke', backing], ['vocals', isolated]]) {
+          const blob = out[role], name = names[role];
           const url = URL.createObjectURL(blob);
           urls.push(url);
           $(id).src = url;
@@ -162,7 +179,7 @@
 
     $('go').addEventListener('click', () => {
       const file = $('file').files[0];
-      if (file && !busy) run(file).catch(() => {});
+      if (file && !busy) run(file, $('target').value).catch(() => {});
     });
 
     // ------------------------------------------------------------ folder watch

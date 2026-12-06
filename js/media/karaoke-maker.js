@@ -27,7 +27,7 @@ async function decodeStereo(blob) {
   return { left, right };
 }
 
-export async function makeKaraoke(blob, { onStatus = () => {}, onDownload = () => {}, onProgress = () => {}, model = 'auto', backend = 'webgpu', signal } = {}) {
+export async function makeKaraoke(blob, { onStatus = () => {}, onDownload = () => {}, onProgress = () => {}, target = 'vocals', model = 'auto', backend = 'webgpu', signal } = {}) {
   onStatus('Reading the song…');
   const { left, right } = await decodeStereo(blob);
   const worker = new Worker(new URL('./separate-worker.js', import.meta.url), { type: 'module' });
@@ -41,10 +41,11 @@ export async function makeKaraoke(blob, { onStatus = () => {}, onDownload = () =
         else if (data.type === 'progress') onProgress(data.done, data.total);
         else if (data.type === 'error') reject(new Error(data.message));
         else if (data.type === 'done') {
-          resolve({ karaoke: wavBlob(data.karaoke), vocals: wavBlob(data.vocals), info: data.info, raw: { karaoke: data.karaoke, vocals: data.vocals } });
+          const blobs = Object.fromEntries(Object.entries(data.stems).map(([name, channels]) => [name, wavBlob(channels)]));
+          resolve({ ...blobs, info: data.info, raw: data.stems });
         }
       };
-      worker.postMessage({ type: 'separate', left, right, model, backend }, [left.buffer, right.buffer]);
+      worker.postMessage({ type: 'separate', left, right, target, model, backend }, [left.buffer, right.buffer]);
     });
   } finally {
     worker.terminate();

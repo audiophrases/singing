@@ -1,11 +1,11 @@
 /*
  * The karaoke maker's worker: downloads the Demucs model once (kept in the
  * browser's cache), runs it on the graphics card with ONNX Runtime Web and
- * sends back the karaoke version and the vocals. See separate.js.
+ * sends back the isolated part and the backing mix. See separate.js.
  *
- * in:  { type: 'separate', left, right, model: 'auto' | 'fp16' | 'fp32', backend: 'webgpu' | 'wasm' }
+ * in:  { type: 'separate', left, right, target: 'vocals' | 'guitar', model, backend }
  * out: { type: 'status', text } · { type: 'download', loaded, total }
- *      { type: 'progress', done, total } · { type: 'done', karaoke, vocals, info } · { type: 'error', message }
+ *      { type: 'progress', done, total } · { type: 'done', stems, info } · { type: 'error', message }
  */
 import { SEG, BINS, FRAMES, separateSong } from './separate.js';
 
@@ -13,7 +13,8 @@ const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort.we
 // Pinned revisions: the model never changes under us.
 const FP16 = 'https://huggingface.co/monteslu/htdemucs-web-onnx/resolve/a4a57cc0cf707e5b9a3e6ad3c2c4b21fcbe608c1/';
 const FP32 = 'https://huggingface.co/timcsy/demucs-web-onnx/resolve/92e33df61cfc9eb820272aaa62d2ef6dcf4d950d/htdemucs_embedded.onnx';
-const SIZES = { fp16: 125.9e6, fp32: 180.5e6 };
+const SIX_STEM = 'https://huggingface.co/Kani95/htdemucs-6s-ort/resolve/6f6a2a9e402764cd432ca8f2c0768f5390a078bc/htdemucs_6s.onnx';
+const SIZES = { fp16: 125.9e6, fp32: 180.5e6, htdemucs_6s: 114562080 };
 // fp16 piece 0: the input normalisation must stay in fp32 on the CPU (else NaN).
 const CPU_NODES = ['/ReduceMean', '/Sub', '/Pow', '/ReduceMean_1', '/Clip', '/Sqrt', '/Add', '/Div',
   '/ReduceMean_2', '/Sub_1', '/Pow_1', '/ReduceMean_3', '/Clip_1', '/Sqrt_1', '/Add_1', '/Div_1'];
@@ -68,8 +69,8 @@ async function pickModel(wanted, backend) {
 }
 
 // Each model as a run(mix, mag) -> { x, xt } function.
-async function loadFp32(ort, backend) {
-  const bytes = await fetchModel(FP32);
+async function loadSingleModel(ort, backend, url) {
+  const bytes = await fetchModel(url);
   post({ type: 'status', text: 'Starting the model…' });
   const session = await ort.InferenceSession.create(bytes, {
     executionProviders: backend === 'wasm' ? ['wasm'] : ['webgpu'],
@@ -88,7 +89,9 @@ async function loadFp32(ort, backend) {
       const t = res[name];
       if (t.dims.length === 5) x = t.data; else if (t.dims.length === 4) xt = t.data;
     }
-    if (!x || !xt) throw new Error('the model answered in an unexpected shape');
+    const sources = url === SIX_STEM ? 6 : 4;
+    if (x?.length !== sources * 4 * BINS * FRAMES || xt?.length !== sources * 2 * SEG)
+      throw new Error('the model answered in an unexpected shape');
     return { x, xt };
   };
 }
@@ -135,22 +138,24 @@ self.onmessage = async (e) => {
   const t0 = performance.now();
   try {
     const backend = msg.backend === 'wasm' ? 'wasm' : 'webgpu';
-    const model = await pickModel(msg.model || 'auto', backend);
+    const target = msg.target === 'guitar' ? 'guitar' : 'vocals';
+    const model = target === 'guitar' ? 'htdemucs_6s' : await pickModel(msg.model || 'auto', backend);
     post({ type: 'status', text: 'Loading ONNX Runtime…' });
     const ort = await import(ORT_URL);
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
-    const files = model === 'fp16' ? [`${FP16}htdemucs_split_manifest.json`] : [FP32];
+    const modelUrl = target === 'guitar' ? SIX_STEM : FP32;
+    const files = model === 'fp16' ? [`${FP16}htdemucs_split_manifest.json`] : [modelUrl];
     const cached = await cachedAlready(files);
     toDownload = cached ? 0 : SIZES[model];
     post({ type: 'status', text: cached ? 'Loading the model from this browser…' : `Downloading the model (${Math.round(SIZES[model] / 1e6)} MB, only the first time)…` });
     const tLoad = performance.now();
-    const run = model === 'fp16' ? await loadFp16(ort) : await loadFp32(ort, backend);
+    const run = model === 'fp16' ? await loadFp16(ort) : await loadSingleModel(ort, backend, modelUrl);
     const loadSecs = (performance.now() - tLoad) / 1000;
-    post({ type: 'status', text: 'Taking the singer out…' });
+    post({ type: 'status', text: target === 'guitar' ? 'Isolating the guitar…' : 'Taking the singer out…' });
     const tRun = performance.now();
-    const out = await separateSong(msg.left, msg.right, run, { onProgress: (done, total) => post({ type: 'progress', done, total }) });
+    const out = await separateSong(msg.left, msg.right, run, { target, onProgress: (done, total) => post({ type: 'progress', done, total }) });
     const info = { model, backend, loadSecs, runSecs: (performance.now() - tRun) / 1000, totalSecs: (performance.now() - t0) / 1000, songSecs: msg.left.length / 44100 };
-    post({ type: 'done', karaoke: out.karaoke, vocals: out.vocals, info }, [...out.karaoke, ...out.vocals].map((a) => a.buffer));
+    post({ type: 'done', stems: out, info }, Object.values(out).flat().map(a => a.buffer));
   } catch (err) {
     post({ type: 'error', message: err && err.message ? err.message : String(err) });
   }

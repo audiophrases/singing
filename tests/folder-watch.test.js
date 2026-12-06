@@ -55,6 +55,9 @@ test('output names', () => {
   assert.ok(isResult('Sia - Chandelier (vocals).WAV'));
   assert.ok(!isResult('Sia - Chandelier.mp3'));
   assert.ok(!isResult('Karaoke Night.mp3'));
+  const practice = outputNames('Study.mp3', 'wav', 'guitar');
+  assert.deepEqual(practice, { noGuitar: 'Study (No Guitar).wav', guitar: 'Study (Guitar).wav' });
+  assert.ok(Object.values(practice).every(isResult));
 });
 
 test('a new song is made once its size stops changing, then never again', async () => {
