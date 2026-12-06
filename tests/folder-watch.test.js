@@ -100,6 +100,34 @@ test('results are saved in the chosen format, and either format counts as done',
   assert.equal(outputNames('a.flac', 'mp3').vocals, 'a (Vocals).mp3');
 });
 
+test('the guitar target saves (Guitar) and (No Guitar) and ignores karaoke results', async () => {
+  const dir = fakeDir();
+  const made = [];
+  const w = new FolderWatcher(dir, {
+    target: 'guitar',
+    make: async (f) => { made.push(f.name); return { noGuitar: `band:${f.data}`, guitar: `gtr:${f.data}`, ext: 'mp3' }; },
+  });
+  dir.put('Sia - Chandelier.m4a');
+  dir.put('Sia - Chandelier (Karaoke).mp3'); // vocal results do not count as done
+  dir.put('Sia - Chandelier (Vocals).mp3');
+  dir.put('Old Song.m4a');
+  dir.put('Old Song (Guitar).wav');
+  dir.put('Old Song (No Guitar).wav');
+  dir.put('Old Song.m4a.source.json');
+  await w.scan();
+  assert.equal(await w.scan(), 1);
+  assert.deepEqual(made, ['Sia - Chandelier.m4a']);
+  assert.equal(dir.files.get('Sia - Chandelier (No Guitar).mp3').data, 'band:Sia - Chandelier.m4a');
+  assert.equal(dir.files.get('Sia - Chandelier (Guitar).mp3').data, 'gtr:Sia - Chandelier.m4a');
+  assert.ok(!dir.files.has('Sia - Chandelier (Karaoke).wav'));
+  assert.equal(await w.scan(), 0);
+  // The default (karaoke) watcher still treats the same song as not done.
+  const karaoke = new FolderWatcher(dir, { make: fakeMake(made) });
+  await karaoke.scan();
+  assert.equal(await karaoke.scan(), 1);
+  assert.deepEqual(made, ['Sia - Chandelier.m4a', 'Old Song.m4a']);
+});
+
 test('a failed song is not retried until the file changes', async () => {
   const dir = fakeDir();
   let calls = 0;

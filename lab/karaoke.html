@@ -21,8 +21,8 @@
 <body>
   <main class="lab">
     <section class="card">
-      <h1 class="page-title">🧪 Karaoke maker (lab)</h1>
-      <p class="muted">Isolate vocals or guitar and save a backing track. Demucs runs on this computer. The selected model downloads once and stays in this browser.</p>
+      <h1 class="page-title" id="heading">🧪 Karaoke maker (lab)</h1>
+      <p class="muted" id="intro">Isolate vocals or guitar and save a backing track. Demucs runs on this computer. The selected model downloads once and stays in this browser.</p>
       <p class="small" id="gpu">Checking the graphics card…</p>
       <div class="row">
         <input type="file" id="file" accept="audio/*">
@@ -58,8 +58,8 @@
     </section>
 
     <section class="card">
-      <h2 class="section-title">📁 Watch a folder for vocal removal</h2>
-      <p class="muted small">Songs you put in the folder are made automatically, one after another, and saved next to them: <i>Sia - Chandelier.mp3</i> gets <i>Sia - Chandelier (Karaoke).mp3</i> and <i>Sia - Chandelier (Vocals).mp3</i> (or .wav, as chosen above). Songs that already have both are skipped. Keep this page open while it works; the folder is remembered for next time.</p>
+      <h2 class="section-title" id="watchTitle">📁 Watch a folder for vocal removal</h2>
+      <p class="muted small" id="watchHelp">Songs you put in the folder are made automatically, one after another, and saved next to them: <i>Sia - Chandelier.mp3</i> gets <i>Sia - Chandelier (Karaoke).mp3</i> and <i>Sia - Chandelier (Vocals).mp3</i> (or .wav, as chosen above). Songs that already have both are skipped. Keep this page open while it works; the folder is remembered for next time.</p>
       <div class="row">
         <button class="btn" id="pick" type="button">📁 Choose a folder…</button>
         <button class="btn primary lab-off" id="resume" type="button">▶️ Keep watching</button>
@@ -82,6 +82,20 @@
     const secs = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${s.toFixed(1)} s`);
     window.__lab = { state: 'idle' };
 
+    // GuitarDrop Studio (guitardrop-studio.bat): the same page, preset for guitar.
+    // Its folder watcher makes (Guitar) and (No Guitar) files and remembers its
+    // own folder, so it never resumes the karaoke watch folder.
+    const params = new URLSearchParams(location.search);
+    const guitarStudio = params.get('studio') === 'guitardrop';
+    const WATCH_TARGET = guitarStudio ? 'guitar' : 'vocals';
+    if (guitarStudio) {
+      document.title = 'GuitarDrop Studio';
+      $('heading').textContent = '🎸 GuitarDrop Studio';
+      $('intro').textContent = 'Isolate the guitar and save a backing track without it. Demucs runs on this computer. The six-stem model (115 MB) downloads once and stays in this browser.';
+      $('watchTitle').textContent = '📁 Watch the Songhaven folder for guitar separation';
+      $('watchHelp').textContent = 'Choose Songhaven’s downloads folder (songhaven\\downloads). Every song in it is separated automatically, one after another, and saved next to it: Sia - Chandelier.m4a gets Sia - Chandelier (Guitar).mp3 and Sia - Chandelier (No Guitar).mp3 (or .wav, as chosen above). Songs that already have both are skipped, and no karaoke versions are made. Keep this page open while it works; the folder is remembered for next time.';
+    }
+
     const support = await karaokeSupport();
     $('gpu').textContent = support.ok
       ? `✅ WebGPU: ${support.gpu || 'graphics card found'} · ${support.f16 ? 'fp16 supported' : 'no fp16, so the fp32 model'}`
@@ -90,7 +104,7 @@
 
     // One song at a time: the button and the folder watcher share the graphics card.
     let busy = false;
-    if (new URLSearchParams(location.search).get('target') === 'guitar') $('target').value = 'guitar';
+    if (guitarStudio || params.get('target') === 'guitar') $('target').value = 'guitar';
     const refreshTarget = () => {
       const guitar = $('target').value === 'guitar';
       $('model').hidden = guitar;
@@ -183,7 +197,7 @@
     });
 
     // ------------------------------------------------------------ folder watch
-    const FOLDER_KEY = 'lab:watch-folder';
+    const FOLDER_KEY = guitarStudio ? 'lab:watch-folder:guitar' : 'lab:watch-folder';
     let watcher = null;
     let madeCount = 0;
     const listItem = (text) => {
@@ -197,7 +211,8 @@
     function startWatching(dir) {
       if (watcher) watcher.stop();
       watcher = new FolderWatcher(dir, {
-        make: (file) => run(file),
+        target: WATCH_TARGET,
+        make: (file) => run(file, WATCH_TARGET),
         canRun: () => !busy,
         onEvent: (e) => {
           if (e.type === 'start') status(`⏳ Making “${e.name}”…`);
@@ -240,7 +255,7 @@
       $('pick').addEventListener('click', async () => {
         let dir;
         try {
-          dir = await window.showDirectoryPicker({ id: 'karaoke-watch', mode: 'readwrite' });
+          dir = await window.showDirectoryPicker({ id: guitarStudio ? 'guitar-watch' : 'karaoke-watch', mode: 'readwrite' });
         } catch {
           return; // cancelled
         }

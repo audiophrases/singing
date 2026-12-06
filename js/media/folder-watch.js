@@ -1,16 +1,18 @@
 /*
  * Watch a folder for new songs and make their karaoke versions (lab).
  *
- *   const w = new FolderWatcher(dirHandle, { make, onEvent });
+ *   const w = new FolderWatcher(dirHandle, { make, onEvent, target });
  *   w.start();
  *
- * make(file) resolves { karaoke, vocals, ext }: two Blobs and 'mp3' or 'wav'.
+ * make(file) resolves { karaoke, vocals, ext }: two Blobs and 'mp3' or 'wav'
+ * ({ noGuitar, guitar, ext } with target 'guitar').
  * dirHandle comes from showDirectoryPicker() (File System Access, Chrome and
  * Edge). Results go next to the song: "Sia - Chandelier.mp3" gets
- * "Sia - Chandelier (Karaoke).mp3" and "Sia - Chandelier (Vocals).mp3". A
- * song counts as done when both are there (as MP3 or WAV), so nothing is
- * made twice, even after a restart; results are never taken as new songs. A
- * file is only taken once its size has stopped changing (still copying).
+ * "Sia - Chandelier (Karaoke).mp3" and "Sia - Chandelier (Vocals).mp3", or
+ * "(No Guitar)" and "(Guitar)" for the guitar target. A song counts as done
+ * when both are there (as MP3 or WAV), so nothing is made twice, even after a
+ * restart; results are never taken as new songs. A file is only taken once its
+ * size has stopped changing (still copying).
  */
 export const AUDIO = /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|webm|mp4)$/i;
 const RESULT = /\((karaoke|vocals|instrumental|guitar|no guitar)\)\.[^.]+$/i;
@@ -24,10 +26,11 @@ export function outputNames(name, ext = 'wav', target = 'vocals') {
 }
 
 // Done in any format: both results there as MP3, or both as WAV.
-async function made(dir, name) {
+async function made(dir, name, target) {
   for (const ext of FORMATS) {
-    const names = outputNames(name, ext);
-    if (await exists(dir, names.karaoke) && await exists(dir, names.vocals)) return true;
+    let all = true;
+    for (const result of Object.values(outputNames(name, ext, target))) all = all && await exists(dir, result);
+    if (all) return true;
   }
   return false;
 }
@@ -58,9 +61,10 @@ async function writeFile(dir, name, blob) {
 }
 
 export class FolderWatcher {
-  constructor(dir, { make, onEvent = () => {}, interval = 5000, canRun = () => true } = {}) {
+  constructor(dir, { make, onEvent = () => {}, interval = 5000, canRun = () => true, target = 'vocals' } = {}) {
     this.dir = dir;
     this.make = make;
+    this.target = target;
     this.onEvent = onEvent;
     this.interval = interval;
     this.canRun = canRun;
@@ -84,7 +88,7 @@ export class FolderWatcher {
       const before = this.seen.get(entry.name);
       this.seen.set(entry.name, stamp);
       if (!file.size || before !== stamp || this.failed.has(`${entry.name}|${stamp}`)) continue;
-      if (await made(this.dir, entry.name)) continue;
+      if (await made(this.dir, entry.name, this.target)) continue;
       ready.push({ entry, stamp });
     }
     for (const name of this.seen.keys()) if (!present.has(name)) this.seen.delete(name);
@@ -105,11 +109,10 @@ export class FolderWatcher {
         this.onEvent({ type: 'start', name: entry.name });
         try {
           const res = await this.make(await entry.getFile());
-          const names = outputNames(entry.name, res.ext || 'wav');
-          await writeFile(this.dir, names.karaoke, res.karaoke);
-          await writeFile(this.dir, names.vocals, res.vocals);
+          const names = outputNames(entry.name, res.ext || 'wav', this.target);
+          for (const [role, name] of Object.entries(names)) await writeFile(this.dir, name, res[role]);
           made += 1;
-          this.onEvent({ type: 'done', name: entry.name, files: [names.karaoke, names.vocals], info: res.info });
+          this.onEvent({ type: 'done', name: entry.name, files: Object.values(names), info: res.info });
         } catch (e) {
           this.failed.add(`${entry.name}|${stamp}`);
           this.onEvent({ type: 'error', name: entry.name, error: e });
