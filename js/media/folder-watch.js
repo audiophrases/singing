@@ -1,5 +1,5 @@
 /*
- * Watch a folder for new songs and make their karaoke versions (lab).
+ * Watch a folder for new songs and make their karaoke or guitar versions (lab).
  *
  *   const w = new FolderWatcher(dirHandle, { make, onEvent, target });
  *   w.start();
@@ -13,6 +13,13 @@
  * when both are there (as MP3 or WAV), so nothing is made twice, even after a
  * restart; results are never taken as new songs. A file is only taken once its
  * size has stopped changing (still copying).
+ *
+ * With choose(songs), nothing starts without asking. songs is every song ready
+ * to make, [{ name, isNew }], and choose resolves the names to make now (or
+ * none). It is called when a new song turns up, not for songs already turned
+ * down, which wait until scan({ ask: true }) offers them again. If make()
+ * rejects with an AbortError (the person pressed Stop), the song and the rest
+ * of the batch go back to waiting instead of counting as failed.
  */
 export const AUDIO = /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|webm|mp4)$/i;
 const RESULT = /\((karaoke|vocals|instrumental|guitar|no guitar)\)\.[^.]+$/i;
@@ -36,6 +43,7 @@ async function made(dir, name, target) {
 }
 
 export const isResult = (name) => RESULT.test(name);
+export const isStop = (e) => e?.name === 'AbortError';
 
 async function exists(dir, name) {
   try {
@@ -61,15 +69,18 @@ async function writeFile(dir, name, blob) {
 }
 
 export class FolderWatcher {
-  constructor(dir, { make, onEvent = () => {}, interval = 5000, canRun = () => true, target = 'vocals' } = {}) {
+  constructor(dir, { make, onEvent = () => {}, interval = 5000, canRun = () => true, target = 'vocals', choose = null } = {}) {
     this.dir = dir;
     this.make = make;
     this.target = target;
     this.onEvent = onEvent;
     this.interval = interval;
     this.canRun = canRun;
+    this.choose = choose;
     this.seen = new Map(); // name -> "size|lastModified" at the last scan
     this.failed = new Set(); // "name|size|lastModified" that went wrong: not retried until the file changes
+    this.declined = new Set(); // "name|size|lastModified" turned down or stopped: not offered again by itself
+    this.waiting = 0; // songs ready but turned down, after the last scan
     this.timer = null;
     this.stopped = false;
     this.busy = false;
@@ -87,26 +98,44 @@ export class FolderWatcher {
       const stamp = `${file.size}|${file.lastModified}`;
       const before = this.seen.get(entry.name);
       this.seen.set(entry.name, stamp);
-      if (!file.size || before !== stamp || this.failed.has(`${entry.name}|${stamp}`)) continue;
+      const key = `${entry.name}|${stamp}`;
+      if (!file.size || before !== stamp || this.failed.has(key)) continue;
       if (await made(this.dir, entry.name, this.target)) continue;
-      ready.push({ entry, stamp });
+      ready.push({ entry, stamp, key, isNew: !this.declined.has(key) });
     }
     for (const name of this.seen.keys()) if (!present.has(name)) this.seen.delete(name);
     return ready.sort((a, b) => a.entry.name.localeCompare(b.entry.name));
   }
 
-  // One look at the folder; makes every ready song, one after another.
-  async scan() {
+  // The songs to make now: all of them, or the ones the person chooses.
+  async pick(ready, ask) {
+    if (!this.choose) return ready;
+    if (!ready.length || (!ask && !ready.some((s) => s.isNew))) return [];
+    // Not while another job has the graphics card: ask once it is free.
+    if (!ask && !this.canRun()) return [];
+    const chosen = new Set(await this.choose(ready.map(({ entry, isNew }) => ({ name: entry.name, isNew }))) || []);
+    for (const s of ready) if (!chosen.has(s.entry.name)) this.declined.add(s.key);
+    return this.stopped ? [] : ready.filter((s) => chosen.has(s.entry.name));
+  }
+
+  /*
+   * One look at the folder; makes the ready songs (all of them, or the chosen
+   * ones), one after another. ask: offer every ready song, turned down or not.
+   */
+  async scan({ ask = false } = {}) {
     if (this.busy) return 0;
     this.busy = true;
     let made = 0;
     try {
-      for (const { entry, stamp } of await this.pending()) {
+      const ready = await this.pending();
+      const queue = await this.pick(ready, ask);
+      for (const [index, { entry, key }] of queue.entries()) {
         if (this.stopped) break;
         while (!this.canRun() && !this.stopped) await new Promise((r) => setTimeout(r, 1000));
         if (this.stopped) break;
         this.current = entry.name;
-        this.onEvent({ type: 'start', name: entry.name });
+        this.onEvent({ type: 'start', name: entry.name, index, count: queue.length });
+        this.declined.delete(key);
         try {
           const res = await this.make(await entry.getFile());
           const names = outputNames(entry.name, res.ext || 'wav', this.target);
@@ -114,16 +143,25 @@ export class FolderWatcher {
           made += 1;
           this.onEvent({ type: 'done', name: entry.name, files: Object.values(names), info: res.info });
         } catch (e) {
-          this.failed.add(`${entry.name}|${stamp}`);
+          if (isStop(e)) {
+            // Stopped: this song and the rest of the batch wait to be offered again.
+            const left = queue.slice(index);
+            for (const s of left) this.declined.add(s.key);
+            this.onEvent({ type: 'stopped', name: entry.name, skipped: left.slice(1).map((s) => s.entry.name) });
+            break;
+          }
+          this.failed.add(key);
           this.onEvent({ type: 'error', name: entry.name, error: e });
         }
       }
+      this.waiting = ready.filter((s) => this.declined.has(s.key)).length;
     } catch (e) {
       this.onEvent({ type: 'error', name: '', error: e });
     } finally {
       this.current = null;
       this.busy = false;
     }
+    this.onEvent({ type: 'scanned', waiting: this.waiting });
     return made;
   }
 

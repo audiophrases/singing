@@ -16,6 +16,13 @@
     .lab-result.on { display: block; }
     .lab-off { display: none !important; }
     .lab-list { margin: .4rem 0 0; padding-left: 1.2rem; }
+    dialog.modal { border: none; color: inherit; }
+    dialog.modal::backdrop { background: rgba(17, 20, 36, 0.5); }
+    .lab-pick { list-style: none; margin: .6rem 0 0; padding: 0; max-height: 50vh; overflow: auto; border: 1px solid var(--line, #dfe3ea); border-radius: .6rem; }
+    .lab-pick li + li { border-top: 1px solid var(--line, #dfe3ea); }
+    .lab-pick label { display: flex; gap: .55rem; align-items: center; padding: .45rem .7rem; cursor: pointer; overflow-wrap: anywhere; }
+    .lab-pick label:hover { background: #f4f6fa; }
+    .lab-tag { font-size: .72rem; font-weight: 700; color: var(--primary, #605dff); background: var(--primary-soft, rgba(96, 93, 255, .1)); border-radius: .3rem; padding: 0 .35rem; white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -44,6 +51,7 @@
           <option value="wav">WAV (exact, about 40 MB a song)</option>
         </select>
         <button class="btn primary" id="go" type="button" disabled>✨ Make the karaoke version</button>
+        <button class="btn lab-off" id="stop" type="button">⏹ Stop</button>
       </div>
       <div class="lab-bar"><div id="bar"></div></div>
       <div class="lab-log" id="log"></div>
@@ -59,19 +67,39 @@
 
     <section class="card">
       <h2 class="section-title" id="watchTitle">📁 Watch a folder for vocal removal</h2>
-      <p class="muted small" id="watchHelp">Songs you put in the folder are made automatically, one after another, and saved next to them: <i>Sia - Chandelier.mp3</i> gets <i>Sia - Chandelier (Karaoke).mp3</i> and <i>Sia - Chandelier (Vocals).mp3</i> (or .wav, as chosen above). Songs that already have both are skipped. Keep this page open while it works; the folder is remembered for next time.</p>
+      <p class="muted small" id="watchHelp">When new songs turn up in the folder, the studio asks which ones to make. They are made one after another and saved next to the song: <i>Sia - Chandelier.mp3</i> gets <i>Sia - Chandelier (Karaoke).mp3</i> and <i>Sia - Chandelier (Vocals).mp3</i> (or .wav, as chosen above). Songs that already have both are skipped. Keep this page open while it works; the folder is remembered for next time.</p>
       <div class="row">
         <button class="btn" id="pick" type="button">📁 Choose a folder…</button>
         <button class="btn primary lab-off" id="resume" type="button">▶️ Keep watching</button>
-        <button class="btn lab-off" id="stopWatch" type="button">⏹ Stop watching</button>
+        <button class="btn lab-off" id="review" type="button">🎵 Songs waiting…</button>
+        <button class="btn lab-off" id="stopJob" type="button">⏹ Stop making songs</button>
+        <button class="btn lab-off" id="stopWatch" type="button">Stop watching</button>
       </div>
       <p class="small" id="watchStatus"></p>
       <ul class="small lab-list" id="watchList"></ul>
     </section>
   </main>
+
+  <!-- New songs in the watched folder: which ones to make now. -->
+  <dialog class="modal" id="ask" aria-labelledby="askTitle">
+    <form method="dialog">
+      <h2 class="section-title" id="askTitle">🎵 New songs</h2>
+      <p class="muted small" id="askText"></p>
+      <div class="row" id="askBulk">
+        <button class="btn btn-sm" id="askAll" type="button">Select all</button>
+        <button class="btn btn-sm" id="askNone" type="button">Select none</button>
+      </div>
+      <ul class="lab-pick" id="askList"></ul>
+      <p class="muted small">Songs you leave out wait under <b>🎵 Songs waiting</b>.</p>
+      <div class="modal-actions">
+        <button class="btn" value="later">Not now</button>
+        <button class="btn primary" value="start" id="askStart" autofocus>▶️ Start</button>
+      </div>
+    </form>
+  </dialog>
   <script type="module">
     import { karaokeSupport, makeKaraoke } from '../js/media/karaoke-maker.js';
-    import { FolderWatcher, outputNames } from '../js/media/folder-watch.js';
+    import { FolderWatcher, outputNames, isStop } from '../js/media/folder-watch.js';
     import { putMedia, getMedia, deleteMedia } from '../js/media/store.js';
     import { mp3Blob } from '../js/media/mp3.js';
     import { SR } from '../js/media/separate.js';
@@ -93,7 +121,7 @@
       $('heading').textContent = '🎸 GuitarDrop Studio';
       $('intro').textContent = 'Isolate the guitar and save a backing track without it. Demucs runs on this computer. The six-stem model (115 MB) downloads once and stays in this browser.';
       $('watchTitle').textContent = '📁 Watch the Songhaven folder for guitar separation';
-      $('watchHelp').textContent = 'Choose Songhaven’s downloads folder (songhaven\\downloads). Every song in it is separated automatically, one after another, and saved next to it: Sia - Chandelier.m4a gets Sia - Chandelier (Guitar).mp3 and Sia - Chandelier (No Guitar).mp3 (or .wav, as chosen above). Songs that already have both are skipped, and no karaoke versions are made. Keep this page open while it works; the folder is remembered for next time.';
+      $('watchHelp').textContent = 'Choose Songhaven’s downloads folder (songhaven\\downloads). When new songs turn up in it, the studio asks which ones to separate. They are made one after another and saved next to the song: Sia - Chandelier.m4a gets Sia - Chandelier (Guitar).mp3 and Sia - Chandelier (No Guitar).mp3 (or .wav, as chosen above). Songs that already have both are skipped, and no karaoke versions are made. Keep this page open while it works; the folder is remembered for next time.';
     }
 
     const support = await karaokeSupport();
@@ -104,6 +132,8 @@
 
     // One song at a time: the button and the folder watcher share the graphics card.
     let busy = false;
+    let job = null; // the running song's AbortController: ⏹ Stop aborts it
+    let watcher = null;
     if (guitarStudio || params.get('target') === 'guitar') $('target').value = 'guitar';
     const refreshTarget = () => {
       const guitar = $('target').value === 'guitar';
@@ -112,8 +142,25 @@
     };
     $('target').addEventListener('change', refreshTarget);
     refreshTarget();
-    const refreshGo = () => { $('go').disabled = busy || !$('file').files[0]; };
+    const refreshGo = () => {
+      $('go').disabled = busy || !$('file').files[0];
+      $('stop').disabled = false;
+      $('stopJob').disabled = false;
+      show('stop', busy);
+      show('stopJob', busy && !!watcher?.current);
+      $('review').disabled = busy || !!watcher?.busy;
+    };
     $('file').addEventListener('change', refreshGo);
+    // Stop the song being made (and, in the folder watch, the rest of the batch).
+    const stop = () => {
+      if (!job) return;
+      job.abort();
+      $('stop').disabled = true;
+      $('stopJob').disabled = true;
+      log('⏹ Stopping…');
+    };
+    $('stop').addEventListener('click', stop);
+    $('stopJob').addEventListener('click', stop);
     window.addEventListener('beforeunload', (e) => { if (busy) e.preventDefault(); });
 
     // Save as MP3 or WAV; remembered in this browser.
@@ -124,6 +171,8 @@
 
     async function run(file, target = 'vocals') {
       busy = true;
+      job = new AbortController();
+      const { signal } = job;
       refreshGo();
       $('result').classList.remove('on');
       $('log').textContent = '';
@@ -137,6 +186,7 @@
           target,
           model: $('model').value,
           backend: $('backend').value,
+          signal,
           onStatus: (text) => log(`[${secs((performance.now() - t0) / 1000)}] ${text}`),
           onDownload: (loaded, total) => { $('bar').style.width = `${Math.min(100, (loaded / total) * 100)}%`; },
           onProgress: (done, total) => {
@@ -160,7 +210,7 @@
           const t1 = performance.now();
           const pct = { [backing]: 0, [isolated]: 0 };
           const bar = () => { $('bar').style.width = `${(pct[backing] + pct[isolated]) * 50}%`; };
-          const enc = (name) => mp3Blob(res.raw[name], { rate: SR, kbps: 192, onProgress: (d, t) => { pct[name] = d / t; bar(); } });
+          const enc = (name) => mp3Blob(res.raw[name], { rate: SR, kbps: 192, signal, onProgress: (d, t) => { pct[name] = d / t; bar(); } });
           const [mix, solo] = await Promise.all([enc(backing), enc(isolated)]);
           out = { [backing]: mix, [isolated]: solo };
           const mb = (b) => (b.size / 1e6).toFixed(1);
@@ -182,11 +232,18 @@
         window.__lab = { state: 'done', support, info: i, raw: res.raw, blobs: out, ext };
         return { ...out, ext, info: i };
       } catch (e) {
-        log(`\n❌ ${e.message}`);
-        window.__lab = { state: 'error', support, error: e.message };
+        if (isStop(e)) {
+          log(`⏹ Stopped after ${secs((performance.now() - t0) / 1000)}. Nothing was saved.`);
+          $('bar').style.width = '0';
+          window.__lab = { state: 'stopped', support };
+        } else {
+          log(`\n❌ ${e.message}`);
+          window.__lab = { state: 'error', support, error: e.message };
+        }
         throw e;
       } finally {
         busy = false;
+        job = null;
         refreshGo();
       }
     }
@@ -198,7 +255,6 @@
 
     // ------------------------------------------------------------ folder watch
     const FOLDER_KEY = guitarStudio ? 'lab:watch-folder:guitar' : 'lab:watch-folder';
-    let watcher = null;
     let madeCount = 0;
     const listItem = (text) => {
       const li = document.createElement('li');
@@ -207,26 +263,109 @@
     };
     const status = (text) => { $('watchStatus').textContent = text; };
     const idleStatus = () => status(`👀 Watching “${watcher.dir.name}” (checks every 5 s) · ${madeCount} made since this page opened.`);
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    /*
+     * The dialog for new songs: resolves the names ticked to make now ([] for
+     * Not now). New songs start ticked and songs from before do not; opened from
+     * 🎵 Songs waiting (no new songs), every song starts ticked.
+     */
+    function chooseSongs(songs, dirName) {
+      const dialog = $('ask');
+      const fresh = songs.filter((s) => s.isNew).length;
+      const mixed = fresh > 0 && fresh < songs.length;
+      $('askTitle').textContent = fresh ? `🎵 ${plural(fresh, 'new song')} in “${dirName}”` : `🎵 Songs waiting in “${dirName}”`;
+      $('askText').textContent = `${WATCH_TARGET === 'guitar' ? 'Start isolating the guitar?' : 'Start isolating the vocals?'} Tick the songs to make now. They are made one after another, and ⏹ Stop is there if you change your mind.`;
+      const boxes = songs.map((s) => {
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = s.name;
+        box.checked = s.isNew || !fresh;
+        return box;
+      });
+      $('askList').replaceChildren(...songs.map((s, i) => {
+        const label = document.createElement('label');
+        label.append(boxes[i], s.name);
+        if (mixed && s.isNew) {
+          const tag = document.createElement('span');
+          tag.className = 'lab-tag';
+          tag.textContent = 'new';
+          label.append(tag);
+        }
+        const li = document.createElement('li');
+        li.append(label);
+        return li;
+      }));
+      const refresh = () => {
+        const n = boxes.filter((b) => b.checked).length;
+        $('askStart').disabled = !n;
+        $('askStart').textContent = n ? `▶️ Start (${plural(n, 'song')})` : '▶️ Start';
+      };
+      $('askList').onchange = refresh;
+      $('askAll').onclick = () => { boxes.forEach((b) => { b.checked = true; }); refresh(); };
+      $('askNone').onclick = () => { boxes.forEach((b) => { b.checked = false; }); refresh(); };
+      show('askBulk', songs.length > 2);
+      refresh();
+      // A mark in the tab title, in case the page is behind other windows.
+      const title = document.title;
+      document.title = `🔔 ${title}`;
+      return new Promise((resolve) => {
+        dialog.returnValue = '';
+        dialog.addEventListener('close', () => {
+          document.title = title;
+          resolve(dialog.returnValue === 'start' ? boxes.filter((b) => b.checked).map((b) => b.value) : []);
+        }, { once: true });
+        dialog.showModal();
+        window.__lab.asking = songs;
+      });
+    }
+
+    const refreshWaiting = () => {
+      const n = watcher?.waiting || 0;
+      $('review').textContent = `🎵 Songs waiting (${n})…`;
+      show('review', n > 0);
+      refreshGo();
+    };
 
     function startWatching(dir) {
       if (watcher) watcher.stop();
-      watcher = new FolderWatcher(dir, {
+      const w = new FolderWatcher(dir, {
         target: WATCH_TARGET,
         make: (file) => run(file, WATCH_TARGET),
         canRun: () => !busy,
+        choose: (songs) => chooseSongs(songs, dir.name),
         onEvent: (e) => {
-          if (e.type === 'start') status(`⏳ Making “${e.name}”…`);
-          else if (e.type === 'done') { madeCount += 1; listItem(`✅ ${e.name} → ${e.files.join(', ')}`); idleStatus(); }
-          else if (e.type === 'error') { listItem(`❌ ${e.name || dir.name}: ${e.error.message}`); idleStatus(); }
+          // A watcher that was stopped or replaced only adds to the list.
+          const live = watcher === w;
+          if (e.type === 'start') {
+            status(`⏳ Making “${e.name}”${e.count > 1 ? ` (${e.index + 1} of ${e.count})` : ''}…`);
+            show('review', false);
+          } else if (e.type === 'done') { madeCount += 1; listItem(`✅ ${e.name} → ${e.files.join(', ')}`); if (live) idleStatus(); }
+          else if (e.type === 'stopped') {
+            const rest = e.skipped.length ? `; ${plural(e.skipped.length, 'more song')} not started` : '';
+            listItem(`⏹ ${e.name}: stopped${rest}.${live ? ` Find ${e.skipped.length ? 'them' : 'it'} under 🎵 Songs waiting.` : ''}`);
+            if (live) idleStatus();
+          } else if (e.type === 'error') { listItem(`❌ ${e.name || dir.name}: ${e.error.message}`); if (live) idleStatus(); }
+          else if (e.type === 'scanned' && live) refreshWaiting();
         },
       });
+      watcher = w;
       window.__lab.watcher = watcher;
       show('resume', false);
       show('stopWatch', true);
       $('pick').textContent = '📁 Choose another folder…';
+      refreshWaiting();
       idleStatus();
       watcher.start();
     }
+
+    // Offer the songs turned down earlier (or stopped) again.
+    $('review').addEventListener('click', async () => {
+      if (!watcher || busy) return;
+      // A routine check may be under way; it takes a moment.
+      for (let i = 0; watcher.busy && i < 30; i += 1) await new Promise((r) => setTimeout(r, 100));
+      watcher.scan({ ask: true });
+    });
 
     async function permitted(dir, ask) {
       const opts = { mode: 'readwrite' };
@@ -264,11 +403,13 @@
         startWatching(dir);
       });
       $('stopWatch').addEventListener('click', async () => {
+        if (watcher?.current) stop(); // the song it is making, too
         if (watcher) watcher.stop();
         watcher = null;
         await deleteMedia(FOLDER_KEY);
         show('stopWatch', false);
         show('resume', false);
+        show('review', false);
         $('pick').textContent = '📁 Choose a folder…';
         status('Stopped. The folder is forgotten.');
       });

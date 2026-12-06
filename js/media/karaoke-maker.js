@@ -27,13 +27,17 @@ async function decodeStereo(blob) {
   return { left, right };
 }
 
+// signal (an AbortSignal) stops the job at once: the worker is shut down and
+// the promise rejects with an AbortError.
 export async function makeKaraoke(blob, { onStatus = () => {}, onDownload = () => {}, onProgress = () => {}, target = 'vocals', model = 'auto', backend = 'webgpu', signal } = {}) {
+  signal?.throwIfAborted();
   onStatus('Reading the song…');
   const { left, right } = await decodeStereo(blob);
+  signal?.throwIfAborted();
   const worker = new Worker(new URL('./separate-worker.js', import.meta.url), { type: 'module' });
   try {
     return await new Promise((resolve, reject) => {
-      if (signal) signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+      if (signal) signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       worker.onerror = (e) => reject(new Error(e.message || 'the karaoke maker stopped'));
       worker.onmessage = ({ data }) => {
         if (data.type === 'status') onStatus(data.text);

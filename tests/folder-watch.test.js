@@ -134,7 +134,7 @@ test('a failed song is not retried until the file changes', async () => {
   const events = [];
   const w = new FolderWatcher(dir, {
     make: async () => { calls += 1; throw new Error('bad file'); },
-    onEvent: (e) => events.push(e.type),
+    onEvent: (e) => { if (e.type !== 'scanned') events.push(e.type); },
   });
   dir.put('broken.wav');
   await w.scan();
@@ -160,4 +160,86 @@ test('waits while another karaoke job runs', async () => {
   assert.deepEqual(made, []);
   free = true;
   assert.equal(await p, 1);
+});
+
+test('with choose, nothing starts until the person picks songs', async () => {
+  const dir = fakeDir();
+  const made = [];
+  const asked = [];
+  let answer = ['b.mp3'];
+  const w = new FolderWatcher(dir, { make: fakeMake(made), choose: async (songs) => { asked.push(songs); return answer; } });
+  dir.put('a.mp3');
+  dir.put('b.mp3');
+  await w.scan(); // first sight: maybe still copying, so no question yet
+  assert.equal(asked.length, 0);
+  assert.equal(await w.scan(), 1);
+  assert.deepEqual(asked[0], [{ name: 'a.mp3', isNew: true }, { name: 'b.mp3', isNew: true }]);
+  assert.deepEqual(made, ['b.mp3']);
+  // a.mp3 was turned down: it waits, and is not asked about again by itself.
+  assert.equal(w.waiting, 1);
+  assert.equal(await w.scan(), 0);
+  assert.equal(asked.length, 1);
+  // A new song asks again, with the waiting one offered as not new.
+  dir.put('c.mp3');
+  await w.scan();
+  answer = [];
+  assert.equal(await w.scan(), 0);
+  assert.deepEqual(asked[1], [{ name: 'a.mp3', isNew: false }, { name: 'c.mp3', isNew: true }]);
+  assert.equal(w.waiting, 2);
+  // Songs waiting: offered again on request.
+  answer = ['a.mp3', 'c.mp3'];
+  assert.equal(await w.scan({ ask: true }), 2);
+  assert.deepEqual(asked[2], [{ name: 'a.mp3', isNew: false }, { name: 'c.mp3', isNew: false }]);
+  assert.deepEqual(made, ['b.mp3', 'a.mp3', 'c.mp3']);
+  assert.equal(w.waiting, 0);
+  // Nothing left: no question, even on request.
+  assert.equal(await w.scan({ ask: true }), 0);
+  assert.equal(asked.length, 3);
+});
+
+test('with choose, no question while another job has the graphics card', async () => {
+  const dir = fakeDir();
+  const made = [];
+  let asked = 0;
+  let free = false;
+  const w = new FolderWatcher(dir, { make: fakeMake(made), canRun: () => free, choose: async (songs) => { asked += 1; return songs.map((s) => s.name); } });
+  dir.put('a.mp3');
+  await w.scan();
+  await w.scan();
+  assert.equal(asked, 0);
+  free = true;
+  assert.equal(await w.scan(), 1);
+  assert.equal(asked, 1);
+  assert.deepEqual(made, ['a.mp3']);
+});
+
+test('Stop ends the batch; the songs wait instead of failing', async () => {
+  const dir = fakeDir();
+  const made = [];
+  const events = [];
+  let stopAt = 'b.mp3';
+  const w = new FolderWatcher(dir, {
+    make: async (file) => {
+      if (file.name === stopAt) throw new DOMException('Stopped', 'AbortError');
+      made.push(file.name);
+      return { karaoke: 'k', vocals: 'v' };
+    },
+    choose: async (songs) => songs.map((s) => s.name),
+    onEvent: (e) => events.push(e),
+  });
+  for (const name of ['a.mp3', 'b.mp3', 'c.mp3']) dir.put(name);
+  await w.scan();
+  assert.equal(await w.scan(), 1);
+  assert.deepEqual(made, ['a.mp3']); // c.mp3 never started
+  const stopped = events.find((e) => e.type === 'stopped');
+  assert.deepEqual([stopped.name, stopped.skipped], ['b.mp3', ['c.mp3']]);
+  assert.ok(!events.some((e) => e.type === 'error'));
+  assert.deepEqual(events.filter((e) => e.type === 'start').map((e) => [e.index, e.count]), [[0, 3], [1, 3]]);
+  assert.equal(w.waiting, 2);
+  assert.deepEqual(events.at(-1), { type: 'scanned', waiting: 2 });
+  // Not asked about again by itself, but offered on request (unlike a failed song).
+  assert.equal(await w.scan(), 0);
+  stopAt = null;
+  assert.equal(await w.scan({ ask: true }), 2);
+  assert.deepEqual(made, ['a.mp3', 'b.mp3', 'c.mp3']);
 });

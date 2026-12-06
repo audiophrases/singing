@@ -219,7 +219,8 @@ the lyrics change, the items whose words are gone drop out and the rest keep wor
 - **Vocals only**: keep an isolated vocals file alongside the original and
   karaoke track. The player's *Singer* menu offers **Vocals only** for practice.
   A karaoke/vocals pair can also play together without the original recording.
-- **Guitar practice**. Open `karaoke-studio.bat`, choose **Isolate guitar** and select an audio file. The six-stem Demucs model runs locally and downloads about 115 MB on first use. Save **(Guitar)** to hear the estimated guitar part or **(No Guitar)** to play along in GuitarDrop. Both exports follow the original recording’s timeline. Karaoke Studio’s folder watcher continues to make vocal karaoke mixes. GuitarDrop’s `guitardrop-studio.bat` opens the same page as **GuitarDrop Studio** (`lab/karaoke.html?studio=guitardrop`). That page starts on **Isolate guitar**, and its watcher saves (Guitar) and (No Guitar) files next to every song in its folder, for example Songhaven’s downloads. It remembers a separate watch folder, so neither studio resumes the other’s folder.
+- **Guitar practice**. Open `karaoke-studio.bat`, choose **Isolate guitar** and select an audio file. The six-stem Demucs model runs locally and downloads about 115 MB on first use. Save **(Guitar)** to hear the estimated guitar part or **(No Guitar)** to play along in GuitarDrop. Both exports follow the original recording’s timeline. Karaoke Studio’s folder watcher continues to make vocal karaoke mixes. GuitarDrop’s `guitardrop-studio.bat` opens the same page as **GuitarDrop Studio** (`lab/karaoke.html?studio=guitardrop`). That page starts on **Isolate guitar**, and its watcher saves (Guitar) and (No Guitar) files next to the songs in its folder, for example Songhaven’s downloads. It remembers a separate watch folder, so neither studio resumes the other’s folder.
+- **Studio watch folder**: when new songs turn up, both studios ask before isolating anything. A dialog lists the songs ready to make, with the new ones ticked; they are made one after another. Songs left out wait under **🎵 Songs waiting** and are offered again, unticked, when the next new song arrives. **⏹ Stop** ends the song being made, and the rest of the batch, at once. Nothing is saved, and those songs go back to waiting.
 - **Songs folder** (in Songs or Studio): choose a folder containing, for example,
   `Sia - Chandelier.m4a`, `Sia - Chandelier (Karaoke).mp3`,
   `Sia - Chandelier (Vocals).mp3` and `Sia - Chandelier.txt`.
@@ -290,7 +291,7 @@ js/games/             one module per activity
 js/views/             library, song, stage, studio, lesson, song maker, remix, print, party, help, card
 js/data/songs/        the songbook
 lab/karaoke.html      prototype: make a karaoke version in the browser (Demucs v4 on WebGPU, js/media/separate*.js);
-                      can watch a folder and make every new song (js/media/folder-watch.js);
+                      can watch a folder, ask which new songs to make, and stop a job (js/media/folder-watch.js);
                       saves MP3 (lamejs, js/media/mp3*.js) or WAV
 js/vendor/lamejs/     MP3 encoder, unmodified, LGPL 3.0
 tests/                unit tests (109)
