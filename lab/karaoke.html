@@ -8,8 +8,10 @@
   <link rel="stylesheet" href="../css/singing.css">
   <style>
     .lab { max-width: 760px; margin: 1.5rem auto; padding: 0 16px; display: grid; gap: 1rem; }
-    .lab-bar { height: 12px; border-radius: 6px; background: var(--line, #e3e6ef); overflow: hidden; margin: .6rem 0; }
-    .lab-bar > div { height: 100%; width: 0; background: var(--primary, #605dff); transition: width .2s; }
+    /* Not .lab-bar: singing.css uses that name for a small badge. */
+    .lab-progress { height: 12px; border-radius: 6px; background: var(--line, #e3e6ef); overflow: hidden; margin: .6rem 0; }
+    .lab-progress > div { height: 100%; width: 0; background: var(--primary, #605dff); transition: width .2s; }
+    .lab select:disabled, .lab input:disabled { background: #f1f3f8; color: var(--muted, #5f6b7a); cursor: not-allowed; }
     .lab-log { font: 0.85rem/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; background: rgba(96, 93, 255, 0.06); border-radius: .6rem; padding: .7rem .9rem; min-height: 4rem; }
     .lab audio { width: 100%; margin: .3rem 0 .8rem; }
     .lab-result { display: none; }
@@ -40,6 +42,7 @@
         <select id="target" aria-label="Part to isolate">
           <option value="vocals">Isolate vocals</option>
           <option value="guitar">Isolate guitar (115 MB model)</option>
+          <option value="both">Isolate vocals and guitar (115 MB model)</option>
         </select>
         <select id="model" aria-label="Model">
           <option value="auto">Model: automatic</option>
@@ -57,7 +60,7 @@
         <button class="btn primary" id="go" type="button" disabled>✨ Make the karaoke version</button>
         <button class="btn lab-off" id="stop" type="button">⏹ Stop</button>
       </div>
-      <div class="lab-bar"><div id="bar"></div></div>
+      <div class="lab-progress"><div id="bar"></div></div>
       <div class="lab-log" id="log"></div>
       <div class="lab-result" id="result">
         <h3 class="section-title" id="backingTitle">🎤 Karaoke version</h3>
@@ -154,9 +157,10 @@
     let watcher = null;
     if (guitarStudio || params.get('target') === 'guitar') $('target').value = 'guitar';
     const refreshTarget = () => {
-      const guitar = $('target').value === 'guitar';
-      $('model').hidden = guitar;
-      $('go').textContent = guitar ? 'Make guitar and backing tracks' : '✨ Make the karaoke version';
+      const target = $('target').value;
+      // Guitar, and vocals with guitar, use the six-stem model: no model choice.
+      $('model').hidden = target !== 'vocals';
+      $('go').textContent = { guitar: 'Make guitar and backing tracks', both: '✨ Make vocal and guitar tracks' }[target] || '✨ Make the karaoke version';
     };
     $('target').addEventListener('change', refreshTarget);
     refreshTarget();
@@ -187,10 +191,37 @@
     $('format').addEventListener('change', () => { try { localStorage.setItem('lab:format', $('format').value); } catch { /* storage blocked */ } });
     let urls = [];
 
+    /*
+     * While a song is being made, the settings show what it is made with (a
+     * folder song too: its file and part) and cannot change. The returned
+     * function hands them back as they were.
+     */
+    const SETTINGS = ['file', 'target', 'model', 'backend', 'format'];
+    const setFiles = (files) => {
+      const list = new DataTransfer();
+      files.forEach((f) => list.items.add(f));
+      $('file').files = list.files;
+    };
+    function lockSettings(file, target) {
+      const before = { files: [...$('file').files], target: $('target').value };
+      if ($('file').files[0] !== file) setFiles([file]);
+      $('target').value = target;
+      refreshTarget();
+      for (const id of SETTINGS) $(id).disabled = true;
+      return () => {
+        for (const id of SETTINGS) $(id).disabled = false;
+        if ($('file').files[0] !== before.files[0]) setFiles(before.files);
+        $('target').value = before.target;
+        refreshTarget();
+      };
+    }
+
     async function run(file, target = 'vocals') {
       busy = true;
       job = new AbortController();
       const { signal } = job;
+      const unlock = lockSettings(file, target);
+      const settings = { model: $('model').value, backend: $('backend').value, format: $('format').value };
       refreshGo();
       $('result').classList.remove('on');
       $('log').textContent = '';
@@ -202,10 +233,13 @@
       try {
         const res = await makeKaraoke(file, {
           target,
-          model: $('model').value,
-          backend: $('backend').value,
+          model: settings.model,
+          backend: settings.backend,
           signal,
-          onStatus: (text) => log(`[${secs((performance.now() - t0) / 1000)}] ${text}`),
+          onStatus: (text) => {
+            segStart = performance.now(); // the first piece counts from "Isolating…"
+            log(`[${secs((segStart - t0) / 1000)}] ${text}`);
+          },
           onDownload: (loaded, total) => { $('bar').style.width = `${Math.min(100, (loaded / total) * 100)}%`; },
           onProgress: (done, total) => {
             const now = performance.now();
@@ -218,7 +252,7 @@
         const i = res.info;
         log(`\n✅ Done with the ${i.model} model on ${i.backend}.`);
         log(`Model ready in ${secs(i.loadSecs)} · separation ${secs(i.runSecs)} for a ${secs(i.songSecs)} song (${(i.songSecs / i.runSecs).toFixed(1)}× real time) · total ${secs(i.totalSecs)}.`);
-        const ext = $('format').value === 'wav' ? 'wav' : 'mp3';
+        const ext = settings.format === 'wav' ? 'wav' : 'mp3';
         const names = outputNames(file.name, ext, target);
         const roles = Object.keys(names);
         const out = Object.fromEntries(roles.map((role) => [role, res[role]]));
@@ -268,6 +302,7 @@
       } finally {
         busy = false;
         job = null;
+        unlock();
         refreshGo();
       }
     }
