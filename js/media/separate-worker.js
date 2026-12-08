@@ -3,7 +3,7 @@
  * browser's cache), runs it on the graphics card with ONNX Runtime Web and
  * sends back the isolated part and the backing mix. See separate.js.
  *
- * in:  { type: 'separate', left, right, target: 'vocals' | 'guitar', model, backend }
+ * in:  { type: 'separate', left, right, target: 'vocals' | 'guitar' | 'both', model, backend }
  * out: { type: 'status', text } · { type: 'download', loaded, total }
  *      { type: 'progress', done, total } · { type: 'done', stems, info } · { type: 'error', message }
  */
@@ -138,12 +138,12 @@ self.onmessage = async (e) => {
   const t0 = performance.now();
   try {
     const backend = msg.backend === 'wasm' ? 'wasm' : 'webgpu';
-    const target = msg.target === 'guitar' ? 'guitar' : 'vocals';
-    const model = target === 'guitar' ? 'htdemucs_6s' : await pickModel(msg.model || 'auto', backend);
+    const target = ['guitar', 'both'].includes(msg.target) ? msg.target : 'vocals';
+    const model = target === 'vocals' ? await pickModel(msg.model || 'auto', backend) : 'htdemucs_6s';
     post({ type: 'status', text: 'Loading ONNX Runtime…' });
     const ort = await import(ORT_URL);
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
-    const modelUrl = target === 'guitar' ? SIX_STEM : FP32;
+    const modelUrl = model === 'htdemucs_6s' ? SIX_STEM : FP32;
     const files = model === 'fp16' ? [`${FP16}htdemucs_split_manifest.json`] : [modelUrl];
     const cached = await cachedAlready(files);
     toDownload = cached ? 0 : SIZES[model];
@@ -151,7 +151,8 @@ self.onmessage = async (e) => {
     const tLoad = performance.now();
     const run = model === 'fp16' ? await loadFp16(ort) : await loadSingleModel(ort, backend, modelUrl);
     const loadSecs = (performance.now() - tLoad) / 1000;
-    post({ type: 'status', text: target === 'guitar' ? 'Isolating the guitar…' : 'Taking the singer out…' });
+    const status = { vocals: 'Isolating vocals…', guitar: 'Isolating guitar…', both: 'Isolating vocals and guitar…' };
+    post({ type: 'status', text: status[target] });
     const tRun = performance.now();
     const out = await separateSong(msg.left, msg.right, run, { target, onProgress: (done, total) => post({ type: 'progress', done, total }) });
     const info = { model, backend, loadSecs, runSecs: (performance.now() - tRun) / 1000, totalSecs: (performance.now() - t0) / 1000, songSecs: msg.left.length / 44100 };

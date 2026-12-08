@@ -4,8 +4,7 @@
  *   const w = new FolderWatcher(dirHandle, { make, onEvent, target });
  *   w.start();
  *
- * make(file) resolves { karaoke, vocals, ext }: two Blobs and 'mp3' or 'wav'
- * ({ noGuitar, guitar, ext } with target 'guitar').
+ * make(file, target) resolves the Blobs named by outputNames() and their ext.
  * dirHandle comes from showDirectoryPicker() (File System Access, Chrome and
  * Edge). Results go next to the song: "Sia - Chandelier.mp3" gets
  * "Sia - Chandelier (Karaoke).mp3" and "Sia - Chandelier (Vocals).mp3", or
@@ -15,8 +14,10 @@
  * size has stopped changing (still copying).
  *
  * With choose(songs), nothing starts without asking. songs is every song ready
- * to make, [{ name, isNew }], and choose resolves the names to make now (or
- * none). It is called when a new song turns up, not for songs already turned
+ * to make, [{ name, isNew, missing }], where missing lists the parts still
+ * available. choose resolves { names, target } or just names for the default
+ * target. With target 'both', either part or both may be chosen for the batch.
+ * It is called when a new song turns up, not for songs already turned
  * down, which wait until scan({ ask: true }) offers them again. If make()
  * rejects with an AbortError (the person pressed Stop), the song and the rest
  * of the batch go back to waiting instead of counting as failed.
@@ -28,8 +29,10 @@ export const FORMATS = ['mp3', 'wav'];
 
 export function outputNames(name, ext = 'wav', target = 'vocals') {
   const base = name.replace(/\.[^.]+$/, '');
-  if (target === 'guitar') return { noGuitar: `${base} (No Guitar).${ext}`, guitar: `${base} (Guitar).${ext}` };
-  return { karaoke: `${base} (Karaoke).${ext}`, vocals: `${base} (Vocals).${ext}` };
+  const vocals = { karaoke: `${base} (Karaoke).${ext}`, vocals: `${base} (Vocals).${ext}` };
+  const guitar = { noGuitar: `${base} (No Guitar).${ext}`, guitar: `${base} (Guitar).${ext}` };
+  if (target === 'both') return { ...vocals, ...guitar };
+  return target === 'guitar' ? guitar : vocals;
 }
 
 // Done in any format: both results there as MP3, or both as WAV.
@@ -91,6 +94,7 @@ export class FolderWatcher {
   async pending() {
     const ready = [];
     const present = new Set();
+    const parts = this.target === 'both' ? ['vocals', 'guitar'] : [this.target];
     for await (const entry of this.dir.values()) {
       if (entry.kind !== 'file' || !AUDIO.test(entry.name) || isResult(entry.name)) continue;
       present.add(entry.name);
@@ -100,8 +104,14 @@ export class FolderWatcher {
       this.seen.set(entry.name, stamp);
       const key = `${entry.name}|${stamp}`;
       if (!file.size || before !== stamp || this.failed.has(key)) continue;
-      if (await made(this.dir, entry.name, this.target)) continue;
-      ready.push({ entry, stamp, key, isNew: !this.declined.has(key) });
+      const missing = [];
+      for (const part of parts) {
+        if (!await made(this.dir, entry.name, part)) missing.push(part);
+      }
+      if (!missing.length) continue;
+      // Songs with one finished pair remain available under Songs waiting.
+      if (missing.length < parts.length) this.declined.add(key);
+      ready.push({ entry, key, missing, isNew: !this.declined.has(key) });
     }
     for (const name of this.seen.keys()) if (!present.has(name)) this.seen.delete(name);
     return ready.sort((a, b) => a.entry.name.localeCompare(b.entry.name));
@@ -109,13 +119,24 @@ export class FolderWatcher {
 
   // The songs to make now: all of them, or the ones the person chooses.
   async pick(ready, ask) {
-    if (!this.choose) return ready;
-    if (!ready.length || (!ask && !ready.some((s) => s.isNew))) return [];
-    // Not while another job has the graphics card: ask once it is free.
-    if (!ask && !this.canRun()) return [];
-    const chosen = new Set(await this.choose(ready.map(({ entry, isNew }) => ({ name: entry.name, isNew }))) || []);
-    for (const s of ready) if (!chosen.has(s.entry.name)) this.declined.add(s.key);
-    return this.stopped ? [] : ready.filter((s) => chosen.has(s.entry.name));
+    let target = this.target;
+    let chosen;
+    if (this.choose) {
+      if (!ready.length || (!ask && (!this.canRun() || !ready.some((s) => s.isNew)))) return [];
+      const songs = ready.map(({ entry, isNew, missing }) => ({ name: entry.name, isNew, missing }));
+      const answer = await this.choose(songs);
+      chosen = new Set(Array.isArray(answer) ? answer : answer?.names);
+      target = answer?.target || this.target;
+    }
+    const queue = [];
+    for (const song of ready) {
+      if ((chosen && !chosen.has(song.entry.name)) || (target !== 'both' && !song.missing.includes(target))) {
+        this.declined.add(song.key);
+        continue;
+      }
+      queue.push({ ...song, target: song.missing.length === 1 ? song.missing[0] : target });
+    }
+    return queue;
   }
 
   /*
@@ -129,7 +150,7 @@ export class FolderWatcher {
     try {
       const ready = await this.pending();
       const queue = await this.pick(ready, ask);
-      for (const [index, { entry, key }] of queue.entries()) {
+      for (const [index, { entry, key, target, missing }] of queue.entries()) {
         if (this.stopped) break;
         while (!this.canRun() && !this.stopped) await new Promise((r) => setTimeout(r, 1000));
         if (this.stopped) break;
@@ -137,9 +158,10 @@ export class FolderWatcher {
         this.onEvent({ type: 'start', name: entry.name, index, count: queue.length });
         this.declined.delete(key);
         try {
-          const res = await this.make(await entry.getFile());
-          const names = outputNames(entry.name, res.ext || 'wav', this.target);
+          const res = await this.make(await entry.getFile(), target);
+          const names = outputNames(entry.name, res.ext || 'wav', target);
           for (const [role, name] of Object.entries(names)) await writeFile(this.dir, name, res[role]);
+          if (missing.length > 1 && target !== 'both') this.declined.add(key);
           made += 1;
           this.onEvent({ type: 'done', name: entry.name, files: Object.values(names), info: res.info });
         } catch (e) {

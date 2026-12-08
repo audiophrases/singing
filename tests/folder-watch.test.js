@@ -173,7 +173,7 @@ test('with choose, nothing starts until the person picks songs', async () => {
   await w.scan(); // first sight: maybe still copying, so no question yet
   assert.equal(asked.length, 0);
   assert.equal(await w.scan(), 1);
-  assert.deepEqual(asked[0], [{ name: 'a.mp3', isNew: true }, { name: 'b.mp3', isNew: true }]);
+  assert.deepEqual(asked[0], [{ name: 'a.mp3', isNew: true, missing: ['vocals'] }, { name: 'b.mp3', isNew: true, missing: ['vocals'] }]);
   assert.deepEqual(made, ['b.mp3']);
   // a.mp3 was turned down: it waits, and is not asked about again by itself.
   assert.equal(w.waiting, 1);
@@ -184,17 +184,59 @@ test('with choose, nothing starts until the person picks songs', async () => {
   await w.scan();
   answer = [];
   assert.equal(await w.scan(), 0);
-  assert.deepEqual(asked[1], [{ name: 'a.mp3', isNew: false }, { name: 'c.mp3', isNew: true }]);
+  assert.deepEqual(asked[1], [{ name: 'a.mp3', isNew: false, missing: ['vocals'] }, { name: 'c.mp3', isNew: true, missing: ['vocals'] }]);
   assert.equal(w.waiting, 2);
   // Songs waiting: offered again on request.
   answer = ['a.mp3', 'c.mp3'];
   assert.equal(await w.scan({ ask: true }), 2);
-  assert.deepEqual(asked[2], [{ name: 'a.mp3', isNew: false }, { name: 'c.mp3', isNew: false }]);
+  assert.deepEqual(asked[2], [{ name: 'a.mp3', isNew: false, missing: ['vocals'] }, { name: 'c.mp3', isNew: false, missing: ['vocals'] }]);
   assert.deepEqual(made, ['b.mp3', 'a.mp3', 'c.mp3']);
   assert.equal(w.waiting, 0);
   // Nothing left: no question, even on request.
   assert.equal(await w.scan({ ask: true }), 0);
   assert.equal(asked.length, 3);
+});
+
+test('batch choices make only the selected pairs and leave the other part available on request', async () => {
+  const dir = fakeDir();
+  dir.put('a.m4a');
+  dir.put('b.m4a');
+  const jobs = [];
+  const offers = [];
+  let answer = { names: ['a.m4a'], target: 'guitar' };
+  const w = new FolderWatcher(dir, {
+    target: 'both',
+    choose: (songs) => { offers.push(songs); return answer; },
+    make: (file, target) => {
+      jobs.push([file.name, target]);
+      return { vocals: 'voice', karaoke: 'karaoke', guitar: 'guitar', noGuitar: 'backing', ext: 'mp3' };
+    },
+  });
+  await w.scan();
+  assert.equal(await w.scan(), 1);
+  assert.equal(dir.files.get('a (Guitar).mp3').data, 'guitar');
+  assert.equal(dir.files.has('a (Vocals).mp3'), false);
+  assert.equal(w.waiting, 2);
+  assert.equal(await w.scan(), 0);
+  assert.equal(offers.length, 1);
+
+  answer = { names: ['a.m4a', 'b.m4a'], target: 'both' };
+  const originalGuitar = dir.files.get('a (Guitar).mp3');
+  assert.equal(await w.scan({ ask: true }), 2);
+  assert.deepEqual(offers[1], [
+    { name: 'a.m4a', isNew: false, missing: ['vocals'] },
+    { name: 'b.m4a', isNew: false, missing: ['vocals', 'guitar'] },
+  ]);
+  assert.deepEqual(jobs, [['a.m4a', 'guitar'], ['a.m4a', 'vocals'], ['b.m4a', 'both']]);
+  assert.equal(dir.files.get('a (Guitar).mp3'), originalGuitar);
+  for (const base of ['a', 'b']) {
+    for (const [part, data] of [['Vocals', 'voice'], ['Karaoke', 'karaoke'], ['Guitar', 'guitar'], ['No Guitar', 'backing']]) {
+      assert.equal(dir.files.get(`${base} (${part}).mp3`).data, data);
+    }
+  }
+  assert.equal(w.waiting, 0);
+  assert.equal(await w.scan({ ask: true }), 0);
+  assert.equal(offers.length, 2);
 });
 
 test('with choose, no question while another job has the graphics card', async () => {

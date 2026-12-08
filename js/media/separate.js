@@ -124,6 +124,7 @@ export function segmentWave(spec) {
  */
 const VOCAL_GROUPS = { karaoke: [0, 1, 2], vocals: [3] };
 const GUITAR_GROUPS = { noGuitar: [0, 1, 2, 3, 5], guitar: [4] };
+const BOTH_GROUPS = { karaoke: [0, 1, 2, 4, 5], vocals: [3], ...GUITAR_GROUPS };
 
 export function segmentStems(x, xt, groups = VOCAL_GROUPS) {
   const at =(t, k, b, f) => x[((t * 4 + k) * BINS + b) * FRAMES + f];
@@ -169,7 +170,7 @@ export async function separateSong(left, right, run, { target = 'vocals', onProg
   let v = 0;
   for (let i = 0; i < n; i += 1) v += ((left[i] + right[i]) / 2 - mean) ** 2;
   const std = Math.sqrt(v / Math.max(1, n - 1)) || 1;
-  const groups = target === 'guitar' ? GUITAR_GROUPS : VOCAL_GROUPS;
+  const groups = { vocals: VOCAL_GROUPS, guitar: GUITAR_GROUPS, both: BOTH_GROUPS }[target] || VOCAL_GROUPS;
   const names = Object.keys(groups);
   const out = Object.fromEntries(names.map(name => [name, [new Float32Array(n), new Float32Array(n)]]));
   const sum = new Float32Array(n);

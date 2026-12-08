@@ -65,16 +65,23 @@ test('cross-fade weights are demucs triangles', () => {
   assert.equal(Math.max(...w.subarray(SEG / 2 - 2, SEG / 2 + 2)), 1);
   assert.equal(segmentCount(SEG * 3), Math.ceil((SEG * 3) / STRIDE));
 });
-test('guitar extraction isolates source 4 and keeps vocals and piano in the backing', async () => {
+test('guitar and combined extraction use the six sources for their respective backing tracks', async () => {
   const x = new Float32Array(6 * 4 * BINS * FRAMES);
   const xt = new Float32Array(6 * 2 * SEG);
   for (let t = 0; t < 6; t++) xt.fill(2 ** t, t * 2 * SEG, (t + 1) * 2 * SEG);
   const input = Float32Array.of(-0.5, 0, 0.5);
-  const out = await separateSong(input, input, async () => ({ x, xt }), { target: 'guitar' });
-  for (const [role, sum] of [['guitar', 16], ['noGuitar', 47]]) {
-    for (const channel of out[role]) {
-      assert.equal(channel.length, input.length);
-      for (const sample of channel) assert.ok(Math.abs(sample - sum * 0.5) < 1e-4);
+  for (const target of ['guitar', 'both']) {
+    let runs = 0;
+    const out = await separateSong(input, input, async () => { runs++; return { x, xt }; }, { target });
+    assert.equal(runs, 1);
+    const expected = { noGuitar: 47, guitar: 16 };
+    if (target === 'both') Object.assign(expected, { karaoke: 55, vocals: 8 });
+    assert.deepEqual(Object.keys(out).sort(), Object.keys(expected).sort());
+    for (const [role, sum] of Object.entries(expected)) {
+      for (const channel of out[role]) {
+        assert.equal(channel.length, input.length);
+        for (const sample of channel) assert.ok(Math.abs(sample - sum * 0.5) < 1e-4);
+      }
     }
   }
 });
